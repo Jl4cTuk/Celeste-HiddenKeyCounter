@@ -1,69 +1,43 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using Celeste;
-using Monocle;
 using MonoMod.Utils;
+using Monocle;
 
 namespace Celeste.Mod.HiddenKeyCounter {
     internal static class KeyFollowerTracker {
-        private class KeyState {
-            public bool Hidden;
+        private sealed class KeyState {
+            public bool Counted;
         }
 
         private static readonly ConditionalWeakTable<Key, KeyState> KeyStates = new();
+        private static bool suppressAutoGain;
+
+        internal static bool NeedsRecountAfterDeath { get; set; }
         private static bool ModEnabled => HiddenKeyCounterModule.Settings.Enabled;
-        private static bool lastEnabled;
 
         public static void Load() {
             On.Celeste.Key.Added += onKeyAdded;
             On.Celeste.Key.Update += onKeyUpdate;
             On.Monocle.Entity.Render += onEntityRender;
-            On.Celeste.Level.Begin += onLevelBegin;
-            On.Celeste.Level.Update += onLevelUpdate;
         }
 
         public static void Unload() {
             On.Celeste.Key.Added -= onKeyAdded;
             On.Celeste.Key.Update -= onKeyUpdate;
             On.Monocle.Entity.Render -= onEntityRender;
-            On.Celeste.Level.Begin -= onLevelBegin;
-            On.Celeste.Level.Update -= onLevelUpdate;
-            // ConditionalWeakTable has no guarantee about enumeration, so just let GC clean it.
+            NeedsRecountAfterDeath = false;
             RevealKeysInScene();
-        }
-
-        private static void onLevelBegin(On.Celeste.Level.orig_Begin orig, Level self) {
-            orig(self);
-
-            lastEnabled = ModEnabled;
-            if (ModEnabled) {
-                EnsureKeysHidden(self);
-            } else {
-                RevealKeys(self);
-            }
-        }
-
-        private static void onLevelUpdate(On.Celeste.Level.orig_Update orig, Level self) {
-            orig(self);
-
-            bool enabled = ModEnabled;
-            if (enabled != lastEnabled) {
-                lastEnabled = enabled;
-
-                if (enabled) {
-                    EnsureKeysHidden(self);
-                } else {
-                    RevealKeys(self);
-                }
-            }
         }
 
         private static void onKeyAdded(On.Celeste.Key.orig_Added orig, Key self, Scene scene) {
             orig(self, scene);
-            Attach(self);
+            // Scene rebuilds can re-add keys that are already following the player.
+            // Avoid treating that as a fresh pickup; the level recount handles sync.
+            Attach(self, countIfAlreadyFollowing: false);
         }
 
-        private static void Attach(Key key) {
+        private static void Attach(Key key, bool countIfAlreadyFollowing = true) {
             Follower follower = getFollower(key);
             if (follower == null) {
                 return;
@@ -71,56 +45,93 @@ namespace Celeste.Mod.HiddenKeyCounter {
 
             if (!KeyStates.TryGetValue(key, out _)) {
                 KeyStates.Add(key, new KeyState());
-
                 follower.OnGainLeader = (Action) Delegate.Combine(follower.OnGainLeader, (Action) (() => onKeyGained(key)));
                 follower.OnLoseLeader = (Action) Delegate.Combine(follower.OnLoseLeader, (Action) (() => onKeyLost(key)));
             }
 
-            if (follower.HasLeader) {
+            if (countIfAlreadyFollowing && follower.HasLeader) {
                 onKeyGained(key);
-            } else {
-                showKey(key);
             }
         }
 
-        internal static void EnsureKeysHidden(Level level) {
+        internal static void RecountFromLevel(Level level, bool triggerPulse = false) {
             if (!ModEnabled) {
+                HiddenKeyCounterModule.Session.KeysHeld = 0;
                 RevealKeys(level);
                 return;
             }
 
+            suppressAutoGain = true;
+            HiddenKeyCounterModule.Session.KeysHeld = 0;
+
             Player player = level?.Tracker.GetEntity<Player>();
-            if (player?.Leader?.Followers == null) {
+            if (player?.Leader?.Followers != null) {
+                foreach (Follower follower in player.Leader.Followers) {
+                    if (follower.Entity is Key key) {
+                        Attach(key, countIfAlreadyFollowing: false);
+
+                        if (KeyStates.TryGetValue(key, out KeyState state)) {
+                            state.Counted = false;
+                        }
+
+                        onKeyGained(key, triggerPulse, force: true);
+                    }
+                }
+            }
+
+            suppressAutoGain = false;
+        }
+
+        private static void onKeyGained(Key key, bool triggerPulse = true, bool force = false) {
+            if (!ModEnabled) {
+                showKey(key);
                 return;
             }
 
-            foreach (Follower follower in player.Leader.Followers) {
-                if (follower.Entity is Key key) {
-                    Attach(key);
+            if ((!suppressAutoGain || force) && KeyStates.TryGetValue(key, out KeyState state)) {
+                if (!state.Counted) {
+                    state.Counted = true;
+                    HiddenKeyCounterModule.Session.KeysHeld++;
+                } else if (!force) {
+                    hideKey(key);
+                    KeyCounterHud.RefreshInScene();
+                    return;
+                }
+
+                hideKey(key);
+                KeyCounterHud.RefreshInScene();
+
+                if (triggerPulse) {
+                    KeyCounterHud.Pulse();
                 }
             }
         }
 
-        private static void onKeyGained(Key key) {
-            if (!KeyStates.TryGetValue(key, out KeyState state)) {
-                return;
-            }
-
-            state.Hidden = ModEnabled;
-            if (state.Hidden) {
-                hideKey(key);
-            } else {
-                showKey(key);
-            }
-        }
-
         private static void onKeyLost(Key key) {
-            if (!KeyStates.TryGetValue(key, out KeyState state)) {
+            if (!ModEnabled) {
+                showKey(key);
                 return;
             }
 
-            state.Hidden = false;
+            if (!KeyStates.TryGetValue(key, out KeyState state) || !state.Counted) {
+                return;
+            }
+
+            if (isPlayerDead(key)) {
+                hideKey(key);
+                KeyCounterHud.RefreshInScene();
+                NeedsRecountAfterDeath = true;
+                return;
+            }
+
+            state.Counted = false;
+            if (HiddenKeyCounterModule.Session.KeysHeld > 0) {
+                HiddenKeyCounterModule.Session.KeysHeld--;
+            }
+
             showKey(key);
+            KeyCounterHud.RefreshInScene();
+            KeyCounterHud.Pulse();
         }
 
         private static void hideKey(Key key) {
@@ -170,12 +181,8 @@ namespace Celeste.Mod.HiddenKeyCounter {
         private static void onKeyUpdate(On.Celeste.Key.orig_Update orig, Key self) {
             orig(self);
 
-            if (!ModEnabled) {
-                return;
-            }
-
-            if (KeyStates.TryGetValue(self, out KeyState state) && state.Hidden) {
-                hideKey(self); // ensure hidden after room transitions or other visibility toggles
+            if (ModEnabled && KeyStates.TryGetValue(self, out KeyState state) && state.Counted) {
+                hideKey(self);
             }
         }
 
@@ -185,16 +192,26 @@ namespace Celeste.Mod.HiddenKeyCounter {
                 return;
             }
 
-            if (self is Key key && KeyStates.TryGetValue(key, out KeyState state) && state.Hidden) {
-                return; // skip rendering collected keys to avoid flashes between rooms
+            if (self is Key key && KeyStates.TryGetValue(key, out KeyState state) && state.Counted) {
+                return;
             }
 
             orig(self);
         }
 
+        private static bool isPlayerDead(Key key) {
+            Scene scene = key.Scene;
+            Level level = scene as Level;
+            if (level == null) {
+                return false;
+            }
+
+            Player player = level.Tracker.GetEntity<Player>();
+            return player == null || player.Dead;
+        }
+
         private static Follower getFollower(Key key) {
-            DynData<Key> data = new DynData<Key>(key);
-            return data.Get<Follower>("follower");
+            return new DynData<Key>(key).Get<Follower>("follower");
         }
 
         internal static void RevealKeys(Level level) {
@@ -202,26 +219,29 @@ namespace Celeste.Mod.HiddenKeyCounter {
                 return;
             }
 
-            // reveal keys following the player
+            HiddenKeyCounterModule.Session.KeysHeld = 0;
+            NeedsRecountAfterDeath = false;
+
             Player player = level.Tracker.GetEntity<Player>();
             if (player?.Leader?.Followers != null) {
                 foreach (Follower follower in player.Leader.Followers) {
                     if (follower.Entity is Key key) {
                         showKey(key);
+
                         if (KeyStates.TryGetValue(key, out KeyState state)) {
-                            state.Hidden = false;
+                            state.Counted = false;
                         }
                     }
                 }
             }
 
-            // reveal any keys present in the level (tracker may not track Key by default)
-            if (level.Tracker.Entities.TryGetValue(typeof(Key), out System.Collections.Generic.List<Entity> list)) {
+            if (level.Tracker.Entities.TryGetValue(typeof(Key), out List<Entity> list)) {
                 foreach (Entity entity in list) {
                     if (entity is Key key) {
                         showKey(key);
+
                         if (KeyStates.TryGetValue(key, out KeyState state)) {
-                            state.Hidden = false;
+                            state.Counted = false;
                         }
                     }
                 }
