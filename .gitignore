@@ -1,0 +1,13 @@
+bin/
+obj/
+Media/
+.vs/
+*.user
+*.suo
+
+lib-stripped/
+
+HiddenKeyCounter*.zip
+
+modsettings-*.celeste
+*-modsession-*.celeste
