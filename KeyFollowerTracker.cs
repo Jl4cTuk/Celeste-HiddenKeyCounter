@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using MonoMod.Utils;
 using Monocle;
 
 namespace Celeste.Mod.HiddenKeyCounter {
@@ -19,13 +18,11 @@ namespace Celeste.Mod.HiddenKeyCounter {
         public static void Load() {
             On.Celeste.Key.Added += onKeyAdded;
             On.Celeste.Key.Update += onKeyUpdate;
-            On.Monocle.Entity.Render += onEntityRender;
         }
 
         public static void Unload() {
             On.Celeste.Key.Added -= onKeyAdded;
             On.Celeste.Key.Update -= onKeyUpdate;
-            On.Monocle.Entity.Render -= onEntityRender;
             NeedsRecountAfterDeath = false;
             RevealKeysInScene();
         }
@@ -47,6 +44,14 @@ namespace Celeste.Mod.HiddenKeyCounter {
                 KeyStates.Add(key, new KeyState());
                 follower.OnGainLeader = (Action) Delegate.Combine(follower.OnGainLeader, (Action) (() => onKeyGained(key)));
                 follower.OnLoseLeader = (Action) Delegate.Combine(follower.OnLoseLeader, (Action) (() => onKeyLost(key)));
+
+                // Vanilla Key's own TransitionListener.OnOut sets Visible = true every
+                // transition frame, and the key does not update during a transition.
+                // This listener is registered after the vanilla one, so it runs right
+                // after it and hides the counted key again before the frame is drawn.
+                key.Add(new TransitionListener {
+                    OnOut = _ => rehideIfCounted(key)
+                });
             }
 
             if (countIfAlreadyFollowing && follower.HasLeader) {
@@ -139,64 +144,42 @@ namespace Celeste.Mod.HiddenKeyCounter {
                 return;
             }
 
-            key.Visible = false;
-
-            DynData<Key> data = new DynData<Key>(key);
-            Sprite sprite = data.Get<Sprite>("sprite");
-            if (sprite != null) {
-                sprite.Visible = false;
-            }
-
-            VertexLight light = data.Get<VertexLight>("light");
-            if (light != null) {
-                light.Visible = false;
-            }
-
-            ParticleEmitter shimmer = data.Get<ParticleEmitter>("shimmerParticles");
-            if (shimmer != null) {
-                shimmer.Active = false;
-            }
+            setKeyShown(key, false);
         }
 
         private static void showKey(Key key) {
-            key.Visible = true;
+            setKeyShown(key, true);
+        }
 
-            DynData<Key> data = new DynData<Key>(key);
-            Sprite sprite = data.Get<Sprite>("sprite");
-            if (sprite != null) {
-                sprite.Visible = true;
+        // Key's fields are private in vanilla; the publicized Celeste reference
+        // gives direct access, so no DynData allocation per call.
+        private static void setKeyShown(Key key, bool shown) {
+            key.Visible = shown;
+
+            if (key.sprite != null) {
+                key.sprite.Visible = shown;
             }
 
-            VertexLight light = data.Get<VertexLight>("light");
-            if (light != null) {
-                light.Visible = true;
+            if (key.light != null) {
+                key.light.Visible = shown;
             }
 
-            ParticleEmitter shimmer = data.Get<ParticleEmitter>("shimmerParticles");
-            if (shimmer != null) {
-                shimmer.Active = true;
+            if (key.shimmerParticles != null) {
+                key.shimmerParticles.Active = shown;
             }
         }
 
+        private static void rehideIfCounted(Key key) {
+            if (ModEnabled && KeyStates.TryGetValue(key, out KeyState state) && state.Counted) {
+                hideKey(key);
+            }
+        }
+
+        // Safety net: if anything else makes a counted key visible again,
+        // hide it on its next update. Only runs for Key entities.
         private static void onKeyUpdate(On.Celeste.Key.orig_Update orig, Key self) {
             orig(self);
-
-            if (ModEnabled && KeyStates.TryGetValue(self, out KeyState state) && state.Counted) {
-                hideKey(self);
-            }
-        }
-
-        private static void onEntityRender(On.Monocle.Entity.orig_Render orig, Entity self) {
-            if (!ModEnabled) {
-                orig(self);
-                return;
-            }
-
-            if (self is Key key && KeyStates.TryGetValue(key, out KeyState state) && state.Counted) {
-                return;
-            }
-
-            orig(self);
+            rehideIfCounted(self);
         }
 
         private static bool isPlayerDead(Key key) {
@@ -211,7 +194,7 @@ namespace Celeste.Mod.HiddenKeyCounter {
         }
 
         private static Follower getFollower(Key key) {
-            return new DynData<Key>(key).Get<Follower>("follower");
+            return key.follower;
         }
 
         internal static void RevealKeys(Level level) {

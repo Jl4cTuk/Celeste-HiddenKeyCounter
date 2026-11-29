@@ -1,6 +1,6 @@
 - Name: HiddenKeyCounter
-  Version: 2.0.0
-  DLL: bin/Release/net452/HiddenKeyCounter.dll
+  Version: 2.0.2
+  DLL: bin/HiddenKeyCounter.dll
   Dependencies:
   - Name: Everest
-    Version: 1.3282.0
+    Version: 1.4465.0
