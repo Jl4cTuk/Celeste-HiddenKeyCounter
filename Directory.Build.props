@@ -1,0 +1,8 @@
+<Project>
+  <!-- Keep build artifacts out of the mod folder: Everest watches it and logs errors for every obj/ file.
+       Falls back to the default obj/ and bin/ when the repo is not inside a Celeste install. -->
+  <PropertyGroup Condition="Exists('$(MSBuildThisFileDirectory)..\..\ModFiles')">
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)..\..\ModFiles\_build\HiddenKeyCounter\obj\</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(MSBuildThisFileDirectory)..\..\ModFiles\_build\HiddenKeyCounter\bin\</BaseOutputPath>
+  </PropertyGroup>
+</Project>

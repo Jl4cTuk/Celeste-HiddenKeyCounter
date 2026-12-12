@@ -22,8 +22,9 @@
     <Reference Include="$(CelestePrefix)\FNA.dll" />
   </ItemGroup>
 
-  <!-- everest.yaml loads bin/HiddenKeyCounter.dll -->
-  <Target Name="CopyToModBin" AfterTargets="Build">
+  <!-- everest.yaml loads bin/HiddenKeyCounter.dll. Copying it while the game runs hot-reloads the mod (and the level);
+       dotnet build -p:SkipModCopy=true compiles without touching bin/. -->
+  <Target Name="CopyToModBin" AfterTargets="Build" Condition="'$(SkipModCopy)' != 'true'">
     <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll;$(OutputPath)$(AssemblyName).pdb" DestinationFolder="bin" />
   </Target>
 </Project>
